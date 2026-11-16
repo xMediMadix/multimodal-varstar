@@ -1,0 +1,13 @@
+# Created by the download, by prepare_data.py and by every run
+/data/
+/models/
+/output/
+
+# Python and tooling
+__pycache__/
+*.pyc
+wandb/
+
+# Editor settings
+.idea/
+.vscode/

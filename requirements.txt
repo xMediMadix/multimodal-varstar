@@ -1,0 +1,17 @@
+# PyTorch is installed separately, from the index matching your CUDA version
+# (see the Installation section of the README). Tested with torch==2.11.0+cu128.
+numpy==2.5.3
+pandas==3.0.5
+scipy==1.18.1
+scikit-learn==1.9.0
+matplotlib==3.11.1
+PyYAML==6.0.3
+tqdm==4.70.0
+astropy==8.0.1
+nifty-ls==1.1.0
+umap-learn==0.5.12
+dash==4.4.1
+plotly==7.0.0
+
+# Optional, only needed with monitoring.wandb.enabled: true
+# wandb==0.30.0

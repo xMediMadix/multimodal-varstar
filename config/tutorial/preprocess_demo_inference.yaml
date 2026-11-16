@@ -1,0 +1,47 @@
+# =============================================================================
+#  TUTORIAL -- preprocessing the inference sample
+# =============================================================================
+# New data must be prepared exactly the way the training data was, or the
+# model sees inputs unlike anything it learned from. So this file is a copy of
+# preprocess_demo_training.yaml with only the paths changed, and the data split removed,
+# since inference needs no train/validation/test partition.
+#
+#   python scripts/prepare_data.py --config config/tutorial/preprocess_demo_inference.yaml
+#
+# infer.py compares the preprocessing of the two directories and warns if
+# anything other than the paths differs.
+
+paths:
+  raw_lc_dir: "data/demo/inference/lightcurves"
+  source_catalogue: "data/demo/inference/catalogue.csv"
+  output_dir: "data/processed/demo_inference"
+
+input:
+  columns:
+    time: "mjd"
+    mag: "mag"
+    error: "magerr"
+    flags: "catflags"
+
+flag_filtering:
+  enabled: false
+  mode: "reject"
+  values: [1, 2, 3, 32768]
+
+nightly_aggregation:
+  enabled: true
+  strategy: "mag_grid"
+  mag_grid:
+    bin_width: 0.01
+
+sigma_clipping:
+  enabled: false
+
+min_points_final: 50
+
+diagnostics:
+  n_examples: 20
+
+processing:
+  n_workers: null
+  progress_bar: true

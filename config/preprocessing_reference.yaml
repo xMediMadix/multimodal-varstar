@@ -1,0 +1,257 @@
+# =============================================================================
+#  PREPROCESSING -- reference configuration
+# =============================================================================
+# Every available option, with an explanation of what it does and when to use
+# it. This file is documentation as much as configuration: the paths below are
+# placeholders, so copy it and edit rather than running it directly. For a
+# minimal working example see config/tutorial/preprocess_demo_training.yaml.
+#
+# What this step does: reads one CSV per source, applies whichever
+# preprocessing steps are enabled here, and writes one .npz per source plus a
+# metadata.csv describing the run.
+#
+#   python scripts/prepare_data.py --config config/my_config.yaml
+#   python scripts/prepare_data.py --config config/my_config.yaml --dry-run
+#
+# --dry-run validates this file and your catalogue and then stops, which is
+# worth doing before a long run.
+#
+# A general principle before you start: every cleaning step here is optional
+# and every one discards observations. The published results used only 
+# magnitude-grid nightly aggregation for ZTF data and nothing else. Start with
+# everything disabled, look at the diagnostic plots, and decide what cleaning
+# you need.
+
+
+# -----------------------------------------------------------------------------
+#  PATHS
+# -----------------------------------------------------------------------------
+# Relative paths resolve against the project root, absolute paths are used as given.
+paths:
+  # Directory holding the light curve CSVs. Entries in the catalogue's
+  # file_name column are resolved against this directory, so they may include
+  # subdirectories.
+  raw_lc_dir: "data/my_survey/lightcurves"
+
+  # Source catalogue. Must have file_name, ra and dec. Every other column is
+  # carried through into metadata.csv untouched and becomes available for
+  # colouring plots and for evaluation, so this is where class labels and any
+  # physical properties belong.
+  source_catalogue: "data/catalog/my_catalogue.csv"
+
+  # Output root. The script creates metadata.csv, data/ and diagnostics/inside it.
+  output_dir: "data/processed/my_dataset"
+
+
+# -----------------------------------------------------------------------------
+#  INPUT FORMAT
+# -----------------------------------------------------------------------------
+# Name the columns in your light curve files. This is the whole of what makes
+# the pipeline survey-agnostic: columns not named here are ignored, so no
+# reformatting of your data is needed.
+input:
+  columns:
+    # Required. Any continuous time system works (MJD, HJD, BJD, or a
+    # survey-specific offset). No conversion is needed.
+    time: "mjd"
+
+    # Required. Magnitudes, so brighter is a smaller number. Fluxes work too,
+    # but then the amplitude-related metadata and any magnitude-based
+    # reasoning below will read accordingly.
+    mag: "mag"
+
+    # Optional, null if your survey has no uncertainties.
+    # Used for inverse-variance weighting of the periodogram during training,
+    # and by two of the aggregation strategies below. Recommended when
+    # available. Note this is separate from the training config's
+    # include_errors_in_input, which decides whether uncertainties are fed to
+    # the network as a third input channel.
+    error: "magerr"
+
+    # Optional, null if your survey has no quality flags, or if you do not
+    # intend to filter on them.
+    flags: "catflags"
+
+
+# -----------------------------------------------------------------------------
+#  FLAG FILTERING
+# -----------------------------------------------------------------------------
+# Remove individual observations by quality flag. Skipped entirely when
+# input.columns.flags is null.
+flag_filtering:
+  enabled: false
+
+  # "keep"   -- retain only observations whose flag is in the list below
+  # "reject" -- remove observations whose flag is in the list below
+  mode: "reject"
+
+  # Which flag values the mode applies to. For ZTF, catflags 1, 2, 3 and 32768
+  # mark bad pixels, saturation, spikes and clouds respectively.
+  #
+  # The published results applied no flag filtering at all, deliberately: part
+  # of the point was to show that the framework tolerates raw archival
+  # photometry including its artefacts. Enable this if your science case needs
+  # it, but check the by_flag_removal diagnostic plots to see what goes.
+  values: [1, 2, 3, 32768]
+
+
+# -----------------------------------------------------------------------------
+#  NIGHTLY AGGREGATION
+# -----------------------------------------------------------------------------
+# Combine observations taken on the same night. Useful for surveys that revisit
+# a field several times per night (ZTF); pointless for surveys that do not (Gaia).
+#
+# Nights are delimited at noon UT, via floor(time - 0.5).
+nightly_aggregation:
+  enabled: true
+
+  # Magnitude-adaptive (recommended):
+  #   "mag_grid"         bin the night's observations by magnitude and keep one
+  #                      real observation per occupied bin. A constant source
+  #                      collapses to a single point, because its scatter fits
+  #                      in one bin, while a short-period variable with real
+  #                      intra-night amplitude occupies several bins and keeps
+  #                      its phase coverage. No synthetic data is created.
+  #
+  # One point per night, keeping a real observation:
+  #   "select_closest"   the one nearest the night's weighted mean
+  #   "select_median"    the one nearest the night's median magnitude
+  #   "select_best_snr"  the one with the smallest uncertainty (needs errors)
+  #
+  # One point per night, synthesised:
+  #   "weighted_average" inverse-variance weighted mean (needs errors)
+  #   "simple_average"   arithmetic mean
+  strategy: "mag_grid"
+
+  mag_grid:
+    # Magnitude bin width, the trade-off between compression and preserving
+    # intra-night structure. It should exceed the typical photometric noise so
+    # that noise does not open extra bins, while staying small enough to
+    # resolve real variability.
+    #
+    # For ZTF the published results used 0.01, chosen on a period-recovery test
+    # against known OGLE periods, because it retains more observations per source
+    # and the split-half augmentation benefits from that.
+    bin_width: 0.01
+
+
+# -----------------------------------------------------------------------------
+#  SIGMA CLIPPING
+# -----------------------------------------------------------------------------
+# Remove outlying observations.
+sigma_clipping:
+  enabled: false
+
+  # "local"  -- compare each point with its neighbours in time. Suits
+  #             aperiodic variables (YSOs, AGN), where a global threshold
+  #             would clip genuine state changes.
+  # "global" -- compare each point with the whole light curve. Suits
+  #             periodic variables (Cepheids, RR Lyrae, delta Scuti).
+  mode: "local"
+
+  # Threshold in robust standard deviations. The literature default of 5 is
+  # aggressive for variable sources; 6 or higher preserves real events while
+  # still removing instrumental spikes for ZTF.
+  sigma: 6.0
+
+  local:
+    # Neighbourhood size, half on each side in time. Larger values give a
+    # smoother baseline and are less sensitive to short events; smaller values
+    # track rapid changes but give a noisier baseline. Must be well below the
+    # number of observations per source, so for sparse surveys this mode is
+    # not appropriate at all.
+    window_size: 40
+
+    # Points with fewer neighbours than this are never clipped, which protects
+    # the ends of the light curve.
+    min_neighbors: 5
+
+  global:
+    # Passes, each recomputing the statistics on the surviving points.
+    iterations: 3
+
+  # Lower bound on the robust scatter estimate, in magnitudes. Without it, a
+  # nearly constant source has a near-zero MAD and its own noise gets clipped.
+  robust_std_floor: 0.02
+
+
+# -----------------------------------------------------------------------------
+#  OUTPUT FILTERING
+# -----------------------------------------------------------------------------
+# Sources with fewer observations than this after preprocessing are discarded.
+# This is the only minimum-length check.
+#
+# 50 is the threshold commonly adopted for reliable variability analysis of
+# ZTF light curves and is what the published results used.
+#
+# The minimum allowed is 30. Training never sees a whole light curve: the
+# split-half augmentation divides every source into two views, and a
+# periodogram computed from fewer than 15 observations is dominated by noise
+# and aliases. Sources sparser than that are better discarded here than
+# passed on to training.
+min_points_final: 50
+
+
+# -----------------------------------------------------------------------------
+#  DIAGNOSTICS
+# -----------------------------------------------------------------------------
+diagnostics:
+  # Example plots per set, spread evenly over the relevant range. One set is
+  # produced per preprocessing step that removed anything, plus one over the
+  # total reduction, each showing which observations that step discarded. When
+  # no step removed anything, a single set spread over the observation count
+  # is produced instead.
+  #
+  # These are the fastest way to see whether your settings are sensible. Set
+  # to 0 to skip them; the summary figure is written either way.
+  n_examples: 50
+
+
+# -----------------------------------------------------------------------------
+#  PROCESSING
+# -----------------------------------------------------------------------------
+processing:
+  # Parallel workers. null uses half the CPU count, which leaves room for the
+  # hyperthread siblings and for the rest of the machine.
+  n_workers: null
+
+  progress_bar: true
+
+
+# -----------------------------------------------------------------------------
+#  DATA SPLIT
+# -----------------------------------------------------------------------------
+# Adds a 'split' column to metadata.csv holding train, val or test.
+#
+# The validation set is used during training to detect overfitting and choose
+# the stopping point. The test set is held back entirely, so that a final
+# estimate can be made that no decision was based on. Note that labels never
+# enter training either way: the split exists for honest evaluation, not for
+# supervision.
+#
+# The assignment is deterministic given the seed. Two runs over the same
+# catalogue therefore produce the same split, which is what makes two 
+# configurations comparable.
+data_split:
+  val_fraction: 0.15
+
+  # Set to 0 for a two-way train/val split with no held-out test set.
+  test_fraction: 0.15
+
+  seed: 42
+
+  # Column to stratify on, so every category or every part of the range is
+  # represented in all three subsets in proportion. null gives a fully random
+  # split.
+  #
+  #   a class column  keeps rare classes present in all three subsets, which
+  #                   is what you want whenever labels exist
+  #   "n_final"       spreads short and long light curves evenly. Useful when
+  #                   there are no labels, since observation count is usually
+  #                   the largest source of heterogeneity
+  #
+  # Any numeric column with many distinct values is binned into quantiles
+  # automatically. Sources with a missing value form their own group and are
+  # split in the same proportions, so a partially populated column still works.
+  # Any column from your catalogue can be set here.
+  stratify: "class"

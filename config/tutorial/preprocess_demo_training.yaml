@@ -1,0 +1,68 @@
+# =============================================================================
+#  TUTORIAL -- preprocessing the demo training set
+# =============================================================================
+# Minimal working config: only the options this run actually uses, each with a
+# brief note on why it is set this way. For the full list of options and
+# their explanations, see config/preprocessing_reference.yaml.
+#
+#   python scripts/prepare_data.py --config config/tutorial/preprocess_demo_training.yaml
+#
+# Takes well under a minute. Afterwards, look in
+# data/processed/demo_training/diagnostics/examples/ to see exactly which observations were
+# removed from each example source and by which step.
+
+paths:
+  raw_lc_dir: "data/demo/training/lightcurves"
+  source_catalogue: "data/demo/training/catalogue.csv"
+  output_dir: "data/processed/demo_training"
+
+input:
+  columns:
+    time: "mjd"
+    mag: "mag"
+    error: "magerr"
+    # The demo light curves carry a catflags column, and it is named here so it
+    # is available to filter on, but flag_filtering below is off. The
+    # published results applied no flag filtering to ZTF data.
+    flags: "catflags"
+
+flag_filtering:
+  # Enable it to see its effect, after you completed a run with this set to false.
+  enabled: false
+  mode: "reject"
+  values: [1, 2, 3, 32768]
+
+nightly_aggregation:
+  # ZTF revisits a field several times per night, so same-night observations
+  # are largely redundant for slowly varying sources. mag_grid collapses those
+  # while keeping the extra points for anything that genuinely varies within a
+  # night, which matters for the DSCT and RR Lyrae in this sample.
+  enabled: true
+  strategy: "mag_grid"
+  mag_grid:
+    bin_width: 0.01
+
+sigma_clipping:
+  # Off, as in the published results. The split-half augmentation treats noisy
+  # points as augmentation rather than as something to remove first.
+  enabled: false
+
+# Standard threshold for ZTF variability analysis. Every demo source is well
+# above it, so nothing should be rejected here.
+min_points_final: 50
+
+diagnostics:
+  # 20 examples is enough to see what aggregation did.
+  n_examples: 20
+
+processing:
+  n_workers: null
+  progress_bar: true
+
+data_split:
+  val_fraction: 0.15
+  test_fraction: 0.15
+  seed: 42
+  # Twelve classes with 500 sources each, so stratifying keeps that balance in
+  # all three subsets.
+  stratify: "class"

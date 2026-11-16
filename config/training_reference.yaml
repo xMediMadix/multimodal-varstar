@@ -1,0 +1,416 @@
+# =============================================================================
+#  TRAINING -- reference configuration
+# =============================================================================
+# Every available option, with an explanation of what it does and when to
+# change it. This file is documentation as much as configuration: copy it and
+# edit, or write a short config of your own, since every key left out takes
+# the value shown here. For a minimal working example see
+# config/tutorial/train_demo.yaml.
+#
+#   python scripts/train.py --config config/my_config.yaml
+#   python scripts/train.py --config config/my_config.yaml --dry-run
+#   python scripts/train.py --config config/my_experiments/
+#
+# --dry-run validates the config against your dataset and then stops. A folder
+# trains every config inside it in turn and compares them at the end.
+#
+# The values here are the published ones, so a config naming only a dataset
+# reproduces the paper's setup on that data. The single exception is balanced
+# sampling, which the paper used but which needs a label column your data may
+# not have, so it is off by default.
+#
+# Output goes to output/<experiment.name>/<NNN_date>/, holding the model, the
+# embeddings, the plots, the evaluation and a copy of the code that produced
+# them.
+
+
+# -----------------------------------------------------------------------------
+#  EXPERIMENT
+# -----------------------------------------------------------------------------
+experiment:
+  # Names the output directory. Within a folder of configs it must be unique.
+  name: "my_experiment"
+
+  # Seeds the initial weights, the shuffling and the augmentation. Two runs
+  # with the same seed agree closely, though not to the last digit: a few GPU
+  # operations have no deterministic implementation.
+  seed: 42
+
+
+# -----------------------------------------------------------------------------
+#  DATA
+# -----------------------------------------------------------------------------
+data:
+  # The output_dir of a preprocessing run: the directory holding metadata.csv
+  # and data/. Relative paths resolve against the project root.
+  dataset_dir: "data/processed/my_dataset"
+
+  # How magnitudes are scaled before the model sees them. Every mode subtracts
+  # each source's own median first, which removes apparent brightness.
+  #
+  #   "global"          one scale for every source, fitted on the training
+  #                     split, so relative amplitudes survive: a 2-mag
+  #                     eclipsing binary stays twenty times larger than a
+  #                     0.1-mag pulsator. Use this when amplitude matters.
+  #   "per_sample_mad"  every source scaled to unit spread, so amplitude is
+  #                     removed and only the shape of the variability remains.
+  #   "log_amplitude"   sign-preserving log compression, which keeps amplitude
+  #                     but pulls in extreme outliers.
+  mag_normalization: "global"
+
+  # Only for "log_amplitude". Deviations are divided by this before the log,
+  # so it sets which amplitudes are compressed and which are not.
+  log_scale: 0.1
+
+  # Feed the photometric uncertainties to the light curve encoder as a third
+  # input channel, alongside time and magnitude. Off in the published model:
+  # uncertainty tracks apparent brightness, so it let the model match the two
+  # views on how bright a source is rather than on how it varies. Either way
+  # the uncertainties are still used to weight the periodogram, whenever the
+  # .npz files carry them. We recommend leaving it off.
+  include_errors_in_input: false
+
+
+# -----------------------------------------------------------------------------
+#  AUGMENTATION
+# -----------------------------------------------------------------------------
+# Training never sees a full light curve. Each source is split into two views
+# that both span the full baseline but sample it at different times, and the
+# model learns by matching them. What survives that matching is the variability
+# behaviour rather than the particular observations.
+#
+# The two views must not be matchable by their length alone. There are two ways
+# to arrange that, and which suits you depends on how many observations per
+# source your survey gives.
+#
+#   hundreds or thousands, as in ZTF: a symmetric split with length
+#     augmentation. The views differ in length because each is independently
+#     downsampled, and since that draw is fresh every epoch, one source yields
+#     a different pair of views every time it is seen, almost as if the
+#     catalogue held many sources in its place. This is what the published
+#     model uses, and what makes it roboust.
+#   a few tens, as in Gaia: an asymmetric split, with length augmentation off.
+#     The views differ in length by construction and every observation is
+#     kept, which matters when there is little to spare. The cost is variety:
+#     the split is all that is resampled, so the pairs stay close to one
+#     another from epoch to epoch and the source contributes much less
+#     diversity than a well-sampled one would.
+augmentation:
+  split:
+    # "symmetric"  halves of equal size.
+    # "asymmetric" one view larger than the other, up to max_fraction, with a
+    #              coin flip over which side.
+    mode: "symmetric"
+
+    # Asymmetric only: the largest share one view may take.
+    max_fraction: 0.65
+
+    # Asymmetric only: the smallest view allowed, at least 15. A periodogram
+    # from fewer observations is dominated by noise and aliases. Light curves
+    # too short for both views to reach it are split in half instead.
+    min_points: 15
+
+  length:
+    # Without this, a symmetric split gives views of exactly n//2 and
+    # n - n//2 observations, so their length is a deterministic function of
+    # the observation count and the model can match them on length rather
+    # than on variability. Downsampling each view independently removes that
+    # shortcut, and the observations left out are not wasted: the next epoch
+    # leaves out different ones, so the model meets the same source through
+    # many combinations of its observations and learns what holds across all
+    # of them. Leave this off when the split is asymmetric, which removes the
+    # same shortcut without dropping anything.
+    enabled: true
+
+    # Each view is cut to a random fraction of its length, drawn uniformly
+    # from [min_fraction, 1].
+    min_fraction: 0.2
+
+    # The floor on that cut, at least 15, for the same reason as above. Note
+    # that this floor also decides whether min_fraction has any effect: with a
+    # floor of 20, a view of 50 points can never fall below 0.4 of its length
+    # whatever min_fraction says.
+    min_points: 20
+
+
+# -----------------------------------------------------------------------------
+#  PERIODOGRAM
+# -----------------------------------------------------------------------------
+# The frequency-domain input, computed per view from the same observations the
+# light curve branch receives, on raw magnitudes so the uncertainties can
+# weight it. Ignored when the periodogram branch is disabled below.
+periodogram:
+  # "fastnifty" is NUFFT-accelerated and much faster, which matters because
+  # this runs twice per source per epoch. "fast" is astropy's own
+  # implementation, slower, but needs no extra package.
+  method: "fastnifty"
+
+  # The period search range in days. p_min should reach the shortest
+  # variability you care about, and p_max is capped per source at half its
+  # baseline, since a longer period is not constrained by the data. Bins above
+  # that cap stay empty, so a p_max far beyond half your baseline simply
+  # wastes part of the input.
+  p_min: 0.03
+  p_max: 1000.0
+
+  # Output bins, log-spaced in period: the length of the vector the CNN
+  # receives.
+  n_bins: 1000
+
+  # Points in the dense grid the periodogram is computed on before being
+  # compressed into those bins. Every peak is about 1/T_baseline wide in
+  # frequency, so this sets how well peaks are resolved. The published model
+  # uses 200000, and halving it cost less than one point of accuracy at
+  # roughly half the training time.
+  n_dense: 200000
+
+  # "median" subtracts and divides by the median power, putting the noise
+  # floor near zero and leaving peaks as positive spikes, so sources with
+  # different baselines and cadences compare directly. "none" leaves the raw
+  # power.
+  normalization: "median"
+
+  detrend:
+    # Remove a slow trend before the periodogram. Off in the published
+    # results: a trend is itself variability, and removing it is a decision
+    # about what counts as signal.
+    enabled: false
+
+    # "running_median" is non-parametric and robust to outliers, but needs
+    # enough points inside its window. "polynomial" is cheaper and suits a
+    # trend that really is smooth over the whole baseline.
+    method: "running_median"
+
+    # Running median only: the full window width in days. It must be much
+    # shorter than the baseline and much longer than the variability you want
+    # to keep.
+    window_days: 180
+
+    # Polynomial only: 1 linear, 2 quadratic, 3 cubic. A high order starts
+    # absorbing the variability itself.
+    polynomial_order: 2
+
+
+# -----------------------------------------------------------------------------
+#  MODEL
+# -----------------------------------------------------------------------------
+# 177,344 parameters as configured here. Small on purpose: the published
+# comparison found larger models no better on this data.
+model:
+  lc_encoder:
+    # The light curve branch. Disable it to train on periodograms alone.
+    enabled: true
+
+    # Width of the transformer. Must be divisible by n_heads, and even for
+    # learnable Fourier time encoding.
+    d_model: 64
+
+    n_heads: 2
+    n_layers: 2
+
+    # Width of the feed-forward layer inside each transformer block.
+    d_ff: 128
+
+    # How timestamps enter the model. "learnable_fourier" learns a set of
+    # frequencies, which suits irregular sampling and is what the published
+    # model uses. "joint_linear" projects time and magnitude together with a
+    # single linear layer.
+    time_encoding: "learnable_fourier"
+
+    # Queries in the attention pooling that turns the sequence into one
+    # vector. More than one lets the branch summarise several aspects of a
+    # light curve separately; the published model uses one.
+    n_pool_queries: 1
+
+  pg_encoder:
+    # The periodogram branch. Disable it to train on light curves alone.
+    enabled: true
+
+    # The 1D ResNet: the first entry is the stem width, each later one a
+    # residual block. Every block halves the length, so this also sets how
+    # much the 1000 bins are compressed.
+    channels: [16, 32, 64, 64, 64]
+
+  # How the two branches become one embedding.
+  #
+  #   "project_fuse"  project each branch, then fuse the concatenation
+  #                   through one layer. With the projection widths equal to
+  #                   the encoder outputs, as below, the projections are
+  #                   identities and this is a single fusion layer over the
+  #                   concatenated encoder outputs, which is what the
+  #                   published model uses.
+  #   "joint"         no projections, fuse directly. Identical to the above
+  #                   in that configuration.
+  #   "separate"      no fusion: the embedding is the concatenation of the
+  #                   branches. Needs loss.mode "branches", since there is no
+  #                   fused embedding to regularise.
+  projection: "project_fuse"
+
+  # Widths the branches are projected to before fusion. Equal to the encoder
+  # output width means no projection at all.
+  d_lc_proj: 64
+  d_pg_proj: 64
+
+  # The embedding the model produces, and the one every downstream analysis
+  # reads. Wider embeddings were not found to help much on this data.
+  d_embed: 64
+
+  # A guard on the fusion layer: if the concatenation would be compressed by
+  # more than this factor in one step, an intermediate layer is inserted.
+  max_compression_ratio: 8.0
+
+  dropout: 0.15
+
+
+# -----------------------------------------------------------------------------
+#  LOSS
+# -----------------------------------------------------------------------------
+# VICReg: an invariance term pulling a source's two views together, a variance
+# term keeping each embedding dimension from collapsing, and a covariance term
+# decorrelating the dimensions. All three are element-wise means.
+loss:
+  # Which embeddings the terms apply to.
+  #
+  #   "combined"  both the fused embedding and each branch. Each branch stays
+  #               well-conditioned on its own while the fused embedding does
+  #               too. This is what the published model uses.
+  #   "fused"     the fused embedding only, so the branches compete for
+  #               capacity and one may collapse before reaching the fusion.
+  #   "branches"  each branch only, with no cross-branch decorrelation.
+  mode: "combined"
+
+  # The invariance weight. Lower than the reference implementation's, because
+  # two halves of one light curve are a weaker pair than two crops of one
+  # image: forcing them too close discards the variation that distinguishes
+  # sources.
+  sim_weight: 5.0
+
+  # The variance weight. This is what prevents collapse, so do not set it to 0.
+  var_weight: 25.0
+
+  cov_weight: 5.0
+
+  # The standard deviation each embedding dimension is pushed to reach. Lower
+  # than the reference implementation's 1, which suits an embedding that
+  # should keep fine structure rather than spread out uniformly.
+  var_gamma: 0.2
+
+
+# -----------------------------------------------------------------------------
+#  TRAINING
+# -----------------------------------------------------------------------------
+training:
+  # The variance and covariance terms are computed across the batch, so batch
+  # size is part of the method rather than only a speed setting. Smaller
+  # batches make both terms noisier. If training runs out of GPU memory, halve
+  # this until it fits, and expect a slightly noisier objective.
+  batch_size: 256
+
+  lr: 1.0e-4
+  weight_decay: 1.0e-4
+
+  max_epochs: 20
+
+  # Gradient clipping, by total norm. 0 disables it.
+  grad_clip: 1.0
+
+  # Stop after this many epochs without a new best validation loss.
+  early_stop: 6
+
+  scheduler:
+    # "plateau" reduces the learning rate when the validation loss stops
+    # improving, "step" reduces it every step_size epochs regardless.
+    type: "plateau"
+
+    # Both: the factor the learning rate is multiplied by at each reduction.
+    factor: 0.5
+
+    # Plateau only: epochs without improvement before reducing.
+    patience: 3
+
+    # Step only: epochs between reductions.
+    step_size: 10
+
+  balanced_sampling:
+    # Draw rare classes more often than their share of the data. Labels are
+    # used only to decide how often a source is drawn, never in the loss, so
+    # the training stays self-supervised.
+    enabled: false
+
+    # The metadata column to balance on.
+    column: null
+
+    # "sqrt_inverse" weights each source by 1/sqrt(N) for its class, a
+    # moderate rebalancing. "inverse" uses 1/N, which equalises the classes
+    # completely but shows the rarest sources many times per epoch.
+    strategy: "sqrt_inverse"
+
+
+# -----------------------------------------------------------------------------
+#  MONITORING
+# -----------------------------------------------------------------------------
+monitoring:
+  # Epochs at which the validation set is projected and plotted, so the
+  # structure can be watched taking shape. Each costs a few seconds to a few
+  # minutes depending on the dataset.
+  eval_epochs: [1, 5, 10, 20]
+
+  # Batch size for embedding. Lower than the training batch size because
+  # evaluation feeds whole light curves rather than halves, so its memory use
+  # is much higher. Halve it too if evaluation runs out of memory, or increase
+  # if you have room.
+  eval_batch_size: 16
+
+  # UMAP is used for looking at the space, never for measuring it: the
+  # classification and correlation results are computed on the full embedding.
+  umap:
+    # Larger values favour the global arrangement of the classes, smaller ones
+    # the local structure within them.
+    n_neighbors: 100
+
+    # How tightly points may pack together.
+    min_dist: 0.5
+
+  wandb:
+    # Log the losses to Weights & Biases. The run directory records everything
+    # regardless.
+    enabled: false
+    project: null
+
+
+# -----------------------------------------------------------------------------
+#  EVALUATION
+# -----------------------------------------------------------------------------
+# What the frozen embedding makes available, measured with linear models only:
+# the point is to measure the representation, not how much a powerful
+# classifier can extract from it.
+evaluation:
+  enabled: true
+
+  # "cv"   cross-validate over the training and validation sources, leaving
+  #        the test split untouched. Use this throughout development.
+  # "test" fit on training and validation, report on the held-out test split.
+  #        Use once, at the end, on the configuration you have settled on.
+  # "both" do each in turn.
+  #
+  # Results go to evaluation_<protocol>.json, so one never overwrites the
+  # other, and scripts/evaluate.py can redo either on a finished run!
+  protocol: "cv"
+
+  # Columns are typed automatically: text and few-valued columns are treated
+  # as labels to classify, numeric ones as properties to correlate, and the
+  # columns describing how a source was observed as controls, reported
+  # separately. Override only where the automatic choice is wrong.
+  columns:
+    # Carried through but never analysed, such as an identifier.
+    identity: []
+
+    # How a source was observed rather than how it varies. A strong result
+    # here is a warning, not a finding.
+    controls: []
+
+    # Labels to recover with a classifier.
+    categorical: []
+
+    # Properties to correlate against the embedding.
+    numerical: []

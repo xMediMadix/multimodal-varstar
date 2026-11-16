@@ -1,0 +1,39 @@
+# Light curves only
+#
+# One of three configs run together as a batch, differing only in which
+# branches are enabled:
+#
+#   python scripts/train.py --config config/tutorial/modality_comparison/
+#
+# Ten epochs each, about ten minutes in total on a recent GPU. The
+# comparison table at the end shows what each modality contributes, the same
+# comparison the paper makes on the full dataset.
+
+experiment:
+  name: "demo_lc_only"
+  seed: 42
+
+data:
+  dataset_dir: "data/processed/demo_training"
+  mag_normalization: "global"
+
+periodogram:
+  p_min: 0.03
+  p_max: 1000.0
+  n_dense: 100000
+
+model:
+  lc_encoder:
+    enabled: true
+  pg_encoder:
+    enabled: false # we use only the LC branch
+
+training:
+  max_epochs: 10
+
+monitoring:
+  eval_epochs: [1, 10]
+
+evaluation:
+  enabled: true
+  protocol: "cv"
